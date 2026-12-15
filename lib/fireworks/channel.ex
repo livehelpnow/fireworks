@@ -146,14 +146,41 @@ defmodule Fireworks.Channel do
       def handle_info({:basic_deliver, payload, %{delivery_tag: tag, redelivered: redelivered} = meta}, %{channel: channel} = s) do
         # Handle Message Distribution
         #Logger.debug "AMQP Delivered Payload: #{inspect payload}"
-        payload =
-          case s.json_library do
-            nil -> payload
-            _ -> payload
-                 |> s.json_library.decode!(s.json_opts)
-          end
+        json_library = s.json_library
+        json_opts = s.json_opts
 
-        task = Task.async(fn -> consume(payload, meta) end)
+        # Decode inside the task, not in this GenServer: a payload that isn't valid
+        # JSON used to raise here and crash the channel process, which left every
+        # in-flight message unacked on the orphaned channel. Now the bad message is
+        # rejected without requeue (dead-lettered if the queue has a DLX).
+        task = Task.async(fn ->
+          decoded =
+            case json_library do
+              nil ->
+                {:ok, payload}
+
+              _ ->
+                try do
+                  {:ok, json_library.decode!(payload, json_opts)}
+                rescue
+                  error -> {:error, error}
+                end
+            end
+
+          case decoded do
+            {:ok, message} ->
+              consume(message, meta)
+
+            {:error, error} ->
+              Logger.error(
+                "#{inspect(__MODULE__)}: rejecting undecodable message " <>
+                  "(exchange: #{inspect(meta[:exchange])}, routing_key: #{inspect(meta[:routing_key])}, " <>
+                  "delivery_tag: #{inspect(tag)}): #{Exception.message(error)}"
+              )
+
+              reject(tag, requeue: false)
+          end
+        end)
         #Logger.debug "Task: #{inspect task}"
 
         Process.unlink(task.pid)

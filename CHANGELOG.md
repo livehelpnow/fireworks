@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.1
+  * Decode JSON payloads inside the per-message task instead of the channel process.
+    A message that isn't valid JSON is now logged and rejected without requeue
+    (dead-lettered if the queue has a DLX) instead of crashing the channel process,
+    which used to leave in-flight messages unacked on the orphaned AMQP channel.
+    No API or configuration changes.
+
 ## v0.6.1
   * fixed typo in consumer (PR #7)
 
