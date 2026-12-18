@@ -56,12 +56,23 @@ defmodule Fireworks do
   end
 
   defp get_conn(pool_name, retry_count, max_retry_count) do
-    case :poolboy.transaction(pool_name, &GenServer.call(&1, :conn)) do
+    case checkout_conn(pool_name) do
       {:ok, conn}      -> {:ok, conn}
       {:error, _reason} when retry_count < max_retry_count ->
         get_conn(pool_name, retry_count + 1, max_retry_count)
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # The checkout or the :conn call can exit: a Fireworks.Connection worker blocked in
+  # Connection.open (up to amqp's connection_timeout) makes the call time out, and a worker that
+  # dies mid-call (e.g. while the VM shuts down) exits the caller. Callers (Publisher, Channel,
+  # Consumer) only handle {:error, :disconnected} and retry it, so report the exit that way instead
+  # of crashing them.
+  defp checkout_conn(pool_name) do
+    :poolboy.transaction(pool_name, &GenServer.call(&1, :conn))
+  catch
+    :exit, _reason -> {:error, :disconnected}
   end
 
   def publish(exchange, routing_key, payload, options \\ []) do
